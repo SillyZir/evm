@@ -839,6 +839,11 @@ func (app *EVMD) EndBlocker(ctx sdk.Context) (sdk.EndBlock, error) {
 }
 
 func (app *EVMD) FinalizeBlock(req *abci.RequestFinalizeBlock) (res *abci.ResponseFinalizeBlock, err error) {
+	// Cancel any in-progress reorg so it winds down while FinalizeBlock does its work.
+	// This is non-blocking — it just sends the cancel signal.
+	if m, ok := app.EVMMempool.(*evmmempool.KrakatoaMempool); ok && m != nil {
+		m.CancelReorg()
+	}
 	return app.BaseApp.FinalizeBlock(req)
 }
 

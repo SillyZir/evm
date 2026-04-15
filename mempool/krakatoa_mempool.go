@@ -451,12 +451,17 @@ func (m *KrakatoaMempool) RemoveWithReason(ctx context.Context, tx sdk.Tx, reaso
 	if m.shouldRemoveFromEVMPool(hash, reason) {
 		m.logger.Debug("Manually removing EVM transaction", "tx_hash", hash)
 		m.legacyTxPool.RemoveTx(hash, false, true, convertRemovalReason(reason.Caller))
+		return nil
 	}
 
 	if reason.Caller == sdkmempool.CallerRunTxFinalize {
 		_ = m.txTracker.IncludedInBlock(hash)
+		if reason.Error == nil {
+			if err := m.legacyTxPool.ScheduleForRemoval(msgEthereumTx.AsTransaction()); err != nil {
+				m.logger.Error("error scheduling tx for removal from legacypool", "err", err)
+			}
+		}
 	}
-
 	return nil
 }
 
@@ -498,6 +503,13 @@ func (m *KrakatoaMempool) shouldRemoveFromEVMPool(hash common.Hash, reason sdkme
 
 	m.logger.Debug("Transaction validation failed, should be removed", "tx_hash", hash, "caller", reason.Caller)
 	return true
+}
+
+// CancelReorg sends a non-blocking signal to cancel any in-progress reorg.
+// Called from FinalizeBlock before processing tx removals.
+func (m *KrakatoaMempool) CancelReorg() {
+	m.legacyTxPool.CancelReset()
+	// TODO: cancel cosmos reset too
 }
 
 // SetEventBus sets CometBFT event bus to listen for new block header event.
