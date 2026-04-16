@@ -29,9 +29,10 @@ type ReapList struct {
 	txs []*txWithHash
 
 	// txIndex is a map of tx hashes to what index that tx is stored in inside
-	// of txs. This serves a dual purpose of allowing for fast drops from txs
-	// without iteration, and guarding txs from being added to the ReapList
-	// twice before they are explicitly dropped.
+	// of txs. This allows for fast drops from txs without iteration, and
+	// prevents duplicate entries while a tx is waiting in the list to be reaped.
+	// Once a tx is reaped it is removed from the index, allowing it to be
+	// re-added and re-gossiped if it is still valid in the mempool.
 	txIndex map[string]int
 
 	// txsLock protects txLookup and txs.
@@ -83,15 +84,10 @@ func (rl *ReapList) Reap(maxBytes uint64, maxGas uint64) [][]byte {
 		totalGas += txGas
 		nextStart = idx + 1
 
-		// NOTE: We need to keep the txs that were just reaped in the txIndex, so
-		// that it can properly guard against these txs being added to the ReapList
-		// again. These txs are likely still in the mempool, and callers may try to
-		// add them to the ReapList again, which is not allowed. Removing from the
-		// txIndex will only be done during Drop.
-		if _, ok := rl.txIndex[tx.hash]; !ok {
-			panic("removed a tx that was not in the tx index, this should not happen")
-		}
-		rl.txIndex[tx.hash] = -1
+		// Remove from the index so the tx can be re-added later if it is
+		// still valid in the mempool. The CometBFT seen cache on the
+		// receiving side handles deduplication.
+		delete(rl.txIndex, tx.hash)
 	}
 
 	if nextStart >= len(rl.txs) {
@@ -107,11 +103,8 @@ func (rl *ReapList) Reap(maxBytes uint64, maxGas uint64) [][]byte {
 		})
 	}
 
-	// rebuild the index since txs may have shifted indices
+	// rebuild the index since remaining txs may have shifted indices
 	for i, tx := range rl.txs {
-		if _, ok := rl.txIndex[tx.hash]; !ok {
-			panic("tx that was not reaped is not in the tx index, this should not happen")
-		}
 		rl.txIndex[tx.hash] = i
 	}
 
@@ -196,7 +189,7 @@ func (rl *ReapList) DropCosmosTx(tx sdk.Tx) {
 }
 
 // drop removes an individual tx from the reap list. If the tx is not in the
-// list, no changes are made.
+// list (e.g. already reaped), no changes are made.
 func (rl *ReapList) drop(hash string) {
 	rl.txsLock.Lock()
 	defer rl.txsLock.Unlock()
@@ -207,11 +200,9 @@ func (rl *ReapList) drop(hash string) {
 	}
 	delete(rl.txIndex, hash)
 
-	if idx < 0 || idx >= len(rl.txs) {
-		return
+	if idx >= 0 && idx < len(rl.txs) {
+		rl.txs[idx] = nil
 	}
-
-	rl.txs[idx] = nil
 }
 
 func cosmosHash(txBytes []byte) string {
