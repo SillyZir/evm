@@ -453,7 +453,7 @@ func (pool *LegacyPool) ScheduleForRemoval(tx *types.Transaction) error {
 
 // removeOlds removes txs that have been scheduled for removals from
 // list l for sender addr.  Returns the number of txs successfully removed.
-func (pool *LegacyPool) removeOlds(addr common.Address, l *list) int {
+func (pool *LegacyPool) removeOlds(addr common.Address, l *list, poolType PoolType) int {
 	latest, ok := pool.latestIncludedNonce.Get(addr)
 	if !ok {
 		return 0
@@ -461,6 +461,10 @@ func (pool *LegacyPool) removeOlds(addr common.Address, l *list) int {
 
 	nonce := latest + 1
 	dropped := l.Forward(nonce)
+	for _, tx := range dropped {
+		pool.all.Remove(tx.Hash())
+		pool.markTxRemoved(addr, tx, poolType)
+	}
 
 	return len(dropped)
 }
@@ -1690,7 +1694,7 @@ func (pool *LegacyPool) promoteExecutables(accounts []common.Address, cancelled 
 		totalAccounts      int
 	)
 	defer func() {
-		if reset != nil {
+		if reset != nil && reset.newHead != nil {
 			pool.logger.Info(
 				"done checking for promotion of queued txs due to reset",
 				"reset_height", reset.newHead.Number.String(),
@@ -1727,9 +1731,11 @@ func (pool *LegacyPool) promoteExecutables(accounts []common.Address, cancelled 
 		}
 		totalAccounts++
 
+		var oldCount int
 		if reset != nil {
 			oldStart := time.Now()
-			totalOld += pool.removeOlds(addr, list)
+			oldCount = pool.removeOlds(addr, list, Queue)
+			totalOld += oldCount
 			oldRemovalDuration += time.Since(oldStart)
 		}
 
@@ -1784,7 +1790,7 @@ func (pool *LegacyPool) promoteExecutables(accounts []common.Address, cancelled 
 		queuedRateLimitMeter.Mark(int64(len(caps)))
 
 		// Mark all the items dropped as removed
-		totalDropped := len(recheckDrops) + len(caps) + totalOld
+		totalDropped := len(recheckDrops) + len(caps) + oldCount
 		pool.priced.Removed(totalDropped)
 		queuedGauge.Dec(int64(totalDropped))
 
@@ -1949,7 +1955,7 @@ func (pool *LegacyPool) demoteUnexecutables(cancelled chan struct{}, reset *txpo
 		totalAccounts      int
 	)
 	defer func() {
-		if reset != nil {
+		if reset != nil && reset.newHead != nil {
 			pool.logger.Info(
 				"done checking for demotion of non executable pending txs",
 				"reset_height", reset.newHead.Number.String(),
@@ -1977,9 +1983,11 @@ func (pool *LegacyPool) demoteUnexecutables(cancelled chan struct{}, reset *txpo
 			return
 		}
 
+		var oldCount int
 		if reset != nil {
 			oldStart := time.Now()
-			totalOld += pool.removeOlds(addr, list)
+			oldCount = pool.removeOlds(addr, list, Pending)
+			totalOld += oldCount
 			oldRemovalDuration += time.Since(oldStart)
 		}
 
@@ -2020,7 +2028,7 @@ func (pool *LegacyPool) demoteUnexecutables(cancelled chan struct{}, reset *txpo
 			// Internal shuffle shouldn't touch the lookup set.
 			pool.enqueueTx(hash, tx, false)
 		}
-		pendingGauge.Dec(int64(len(recheckDrops) + len(invalids) + totalOld))
+		pendingGauge.Dec(int64(len(recheckDrops) + len(invalids) + oldCount))
 
 		// Delete the entire pending entry if it became empty.
 		if list.Empty() {
