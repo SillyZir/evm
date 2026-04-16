@@ -184,8 +184,18 @@ func (hs *HeightSync[Store]) GetStore(ctx context.Context, height *big.Int) *Sto
 			// the value are complete, or for the context to expire
 			select {
 			case <-done:
+				hs.logger.Info(
+					"height sync reached target height and operations complete",
+					"target_height", height.String(),
+					"current_height", hs.currentHeight.String(),
+				)
 				hsComplete.Mark(1)
 			case <-ctx.Done():
+				hs.logger.Info(
+					"height sync reached target height and operations timeout",
+					"target_height", height.String(),
+					"current_height", hs.currentHeight.String(),
+				)
 				hsTimeout.Mark(1)
 			}
 			return value
@@ -198,6 +208,11 @@ func (hs *HeightSync[Store]) GetStore(ctx context.Context, height *big.Int) *Sto
 		hs.mu.RUnlock()
 
 		hsHeightBehind.Mark(1)
+		hs.logger.Info(
+			"height sync behind target height",
+			"target_height", height.String(),
+			"current_height", hs.currentHeight.String(),
+		)
 
 		// wait for height to advance or context to timeout
 		select {
@@ -205,6 +220,11 @@ func (hs *HeightSync[Store]) GetStore(ctx context.Context, height *big.Int) *Sto
 			// height changed, loop back to check if we've reached target
 			continue
 		case <-ctx.Done():
+			hs.logger.Warn(
+				"timeout waiting for height sync to reach target height",
+				"target_height", height.String(),
+				"current_height", hs.currentHeight.String(),
+			)
 			// caller is done waiting, but we still do not have a Store at the
 			// correct height to return, return nil instead
 			hsTimeout.Mark(1)
